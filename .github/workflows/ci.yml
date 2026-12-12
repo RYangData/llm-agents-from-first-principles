@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  offline-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash  # explicit bash adds -o pipefail, so `python ... | tee` fails when python fails
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Compile every module
+        run: python -m compileall -q 01_function_calling 02_agent_loop 03_prompting 04_skills 05_mcp 06_a2a 07_multi_agent 08_capstone
+
+      - name: Import every module (no model call, no key needed)
+        run: |
+          python - <<'PY'
+          import importlib.util, pathlib, sys
+          files = sorted(pathlib.Path(".").glob("0[1-8]_*/*.py"))
+          for f in files:
+              spec = importlib.util.spec_from_file_location(f.stem, f)
+              module = importlib.util.module_from_spec(spec)
+              sys.modules[f.stem] = module  # dataclasses look the module up here
+              spec.loader.exec_module(module)
+              print("imported", f)
+          print(len(files), "modules imported")
+          PY
+
+      - name: "Module 5: MCP client and server over stdio"
+        run: |
+          timeout 30 python 05_mcp/05_mcp_client.py | tee mcp.log
+          grep -q '"text": "42"' mcp.log
+
+      - name: "Module 6: A2A server and client over loopback HTTP"
+        run: |
+          python 06_a2a/06_a2a_server.py > a2a_server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            curl -sf http://127.0.0.1:8000/.well-known/agent-card.json > /dev/null && break
+            sleep 0.5
+          done
+          timeout 30 python 06_a2a/06_a2a_client.py | tee a2a.log
+          grep -q 'GetTask round-trip OK' a2a.log
