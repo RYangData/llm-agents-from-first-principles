@@ -9,19 +9,6 @@ hand-written agent loop, file-based skills, MCP and A2A spoken as hand-built
 JSON-RPC, an orchestrator with parallel workers, and a capstone that puts all of
 it behind one tool interface.
 
-```mermaid
-flowchart LR
-    U[user] --> O["orchestrator<br/>agent loop (module 2)"]
-    O -- "read_skill" --> S["skills on disk<br/>(module 4)"]
-    O -- "mcp_add" --> M["MCP server over stdio<br/>(module 5)"]
-    O -- "ask_pricing_agent" --> A["A2A peer over HTTP<br/>(module 6)"]
-    O -- "critic_review" --> C["critic subagent<br/>(module 7)"]
-```
-
-The model only ever sees function calls. The host (`08_capstone/capstone.py`)
-turns each one into a skill read, an MCP request, an A2A request or a subagent
-call.
-
 ## Quickstart (no API key needed)
 
 Modules 5 and 6 use only the standard library and run fully offline:
@@ -48,6 +35,78 @@ Output, trimmed from a real run:
 State: TASK_STATE_COMPLETED
 === GetTask round-trip OK (t-aa39920e) ===
 ```
+
+## Architecture
+
+The capstone (`08_capstone/capstone.py`) wires every earlier module into one host.
+
+```mermaid
+flowchart LR
+    U["user prompt"]:::human --> H["capstone.py host<br/>run_agent"]:::code
+    H <-- "messages.create<br/>tools as JSON schema" --> LLM["Claude<br/>default claude-sonnet-5-5"]:::agent
+    H -- "read_skill" --> SK[("08_capstone/skills/*/SKILL.md<br/>names and descriptions<br/>listed in the system prompt")]:::store
+    H -- "mcp_add" --> MB["McpBridge<br/>JSON-RPC over stdio"]:::code
+    MB --> MS["05_mcp_server.py<br/>subprocess"]:::code
+    H -- "ask_pricing_agent" --> AC["a2a_send<br/>Agent Card, SendMessage"]:::code
+    AC -- "HTTP 127.0.0.1:8000" --> AS["06_a2a_server.py<br/>fixed lookup table"]:::code
+    H -- "critic_review" --> CR["critic subagent<br/>second messages.create"]:::agent
+    H --> F["final answer"]:::human
+
+    classDef code fill:#e6f4f1,stroke:#0f766e,color:#15171c;
+    classDef agent fill:#fdf1e3,stroke:#b45309,color:#15171c;
+    classDef store fill:#eef1f5,stroke:#475569,color:#15171c;
+    classDef human fill:#e8eefc,stroke:#1d4ed8,color:#15171c;
+```
+
+The model only ever sees function calls; the host turns each one into a skill
+read, an MCP `tools/call` to a stdio subprocess, an A2A `SendMessage` over
+loopback HTTP, or a second model call for the critic. Skills use progressive
+disclosure: only names and descriptions go into the system prompt, and the full
+`SKILL.md` body arrives when the model calls `read_skill`. The A2A peer answers
+from a fixed lookup table, so the only model calls are the agent and the critic.
+
+## Workflow: the agent loop
+
+`run_agent` in `08_capstone/capstone.py`; module 2 runs the same loop with
+`MAX_ITERS = 15`.
+
+```mermaid
+flowchart TD
+    S["start: MCP handshake,<br/>tools/list, build_tools"]:::code --> C["messages.create<br/>system + tools + messages"]:::agent
+    C --> R{"stop_reason?"}:::code
+    R -- "end_turn" --> F["return text blocks<br/>as final answer"]:::human
+    R -- "other, e.g. max_tokens" --> X["raise RuntimeError"]:::code
+    R -- "tool_use" --> T["for each tool_use block:<br/>by_name[name].handler(input)"]:::code
+    T --> K{"tool name?"}:::code
+    K -- "mcp_*" --> M["McpBridge.call<br/>tools/call over stdio"]:::code
+    K -- "ask_pricing_agent" --> A["a2a_send<br/>card, then SendMessage"]:::code
+    K -- "read_skill" --> SK["SKILL.md body,<br/>or 'ERROR: no such skill'"]:::store
+    K -- "critic_review" --> CR["critic subagent call"]:::agent
+    K -- "not registered: KeyError" --> ER
+    M --> E{"handler raised?"}:::code
+    A --> E
+    SK --> E
+    CR --> E
+    E -- "no" --> OK["tool_result, is_error false"]:::code
+    E -- "yes: JSON-RPC error,<br/>HTTP or parse failure" --> ER["tool_result, is_error true<br/>ExceptionType: message"]:::code
+    OK --> AP["append all results<br/>as one user turn"]:::code
+    ER --> AP
+    AP --> N{"step < MAX_ITERS = 20?"}:::code
+    N -- "yes" --> C
+    N -- "no" --> NC["raise RuntimeError:<br/>did not converge in 20 steps"]:::code
+
+    classDef code fill:#e6f4f1,stroke:#0f766e,color:#15171c;
+    classDef agent fill:#fdf1e3,stroke:#b45309,color:#15171c;
+    classDef store fill:#eef1f5,stroke:#475569,color:#15171c;
+    classDef human fill:#e8eefc,stroke:#1d4ed8,color:#15171c;
+```
+
+A tool failure does not end the run: any exception from a handler becomes a
+`tool_result` with `is_error: true`, and the model sees the error text on its
+next turn. Soft failures are returned as ordinary text instead: an unknown
+skill name, or an MCP result with `isError: true`, comes back as an `ERROR: ...`
+string with `is_error: false`. The loop stops only on `end_turn`, on any other
+stop reason such as `max_tokens` (raised, not retried), or after 20 model calls.
 
 ## Modules
 
