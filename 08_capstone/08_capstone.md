@@ -29,8 +29,7 @@ Flowchart:
 │                                                                     │
 │  tools exposed to the model:                                        │
 │    - read_skill                      (from Module 4)                │
-│    - mcp.add                         (bridged from MCP server)      │
-│    - mcp.read_readme                 (bridged from MCP resource)    │
+│    - mcp_add                         (bridged from MCP server)      │
 │    - ask_pricing_agent               (bridged to A2A peer)          │
 │    - critic_review                   (spawns subagent)              │
 │                                                                     │
@@ -60,9 +59,8 @@ The capstone expects:
 
 - `ANTHROPIC_API_KEY` exported.
 - `pyyaml` installed (for the skill loader).
-- The Module-6 A2A server running on `127.0.0.1:8000`. The capstone
-  script will `subprocess.Popen` it for you if you pass `--spawn-a2a`.
-  Otherwise start it by hand in another terminal.
+- The Module-6 A2A server running on `127.0.0.1:8000`. Start it by hand
+  in another terminal first.
 - The Module-5 MCP server path is imported relatively; no separate
   launch needed — the capstone spawns it as a subprocess.
 
